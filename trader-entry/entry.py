@@ -557,7 +557,7 @@ def public(res):
     return {k: v for k, v in res.items() if not k.startswith("_")}
 
 
-def entry_doc(res, now_utc):
+def entry_doc(res, now_utc, offline=False, pinned=False):
     """trader/entry.json, the contract shape (plus a plain-words reason)."""
     t = res.get("trigger") or {}
     orr = res.get("opening_range")
@@ -566,7 +566,8 @@ def entry_doc(res, now_utc):
             "bar_index": t.get("bar_index"), "price": t.get("price"), "level": res.get("level"),
             "interval": res["interval"],
             "opening_range": {"high": orr["high"], "low": orr["low"], "minutes": orr["minutes"]} if orr else None,
-            "source": "yahoo", "checked_at": iso(now_utc), "reason": res.get("reason")}
+            "source": "offline" if offline else "yahoo", "pinned": pinned,
+            "checked_at": iso(now_utc), "reason": res.get("reason")}
 
 
 def write_json(path, doc):
@@ -811,7 +812,7 @@ def cmd_check(a):
     chart, now = _load(a, sym, parse_now(a.now) if a.now else None)
     res = evaluate(chart, now, **opts)
     if a.write:
-        write_json(a.write, entry_doc(res, now))
+        write_json(a.write, entry_doc(res, now, bool(a.offline), bool(a.now)))
     if a.json:
         print(json.dumps(public(res), indent=2))
     else:
@@ -847,7 +848,7 @@ def cmd_watch(a):
         until = datetime.datetime.combine(to_eastern(now_fn()).date(), t)
 
     def on_trigger(res, now):
-        write_json(a.out, entry_doc(res, now))
+        write_json(a.out, entry_doc(res, now, bool(a.offline), bool(a.now)))
         print("Wrote %s." % a.out, flush=True)
 
     def emit(line):

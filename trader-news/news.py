@@ -45,6 +45,7 @@ import gzip
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -305,7 +306,7 @@ def parse_chart(data, ticker):
             "time": _dt.datetime.fromtimestamp(when, _dt.timezone.utc) if when else None}
 
 
-def collect_moves(fetcher, watch, errors=None):
+def collect_moves(fetcher, watch, errors=None, as_of=None):
     errors = [] if errors is None else errors
     out = []
     for t in sorted(watch):
@@ -317,7 +318,11 @@ def collect_moves(fetcher, watch, errors=None):
                 if fetcher.offline or not re.search(r"HTTP (429|5\d\d)", str(exc)):
                     raise
                 data = fetcher.get(CHART % ("query1", yahoo_symbol(t)), name)
-            out.append(parse_chart(data, t))
+            move = parse_chart(data, t)
+            if as_of is None or (move["time"] is not None and move["time"] <= as_of):
+                out.append(move)
+            else:
+                errors.append("price for %s omitted: timestamp unavailable or after cutoff" % t)
         except NewsError as exc:
             if not (fetcher.offline and "no file" in str(exc)):
                 errors.append("price for %s: %s" % (t, exc))
@@ -412,10 +417,9 @@ def select(items, state, now, hours=48, show_all=False):
     """Items within the window; only unseen ones unless show_all."""
     seen = state.setdefault("seen", {})
     cutoff = now - _dt.timedelta(hours=hours)
-    ahead = now + _dt.timedelta(minutes=10)  # a pinned --now: nothing from after it
     out = []
     for it in items:
-        if it["time"] is not None and (it["time"] < cutoff or it["time"] > ahead):
+        if it["time"] is None or not cutoff <= it["time"] <= now:
             continue
         fp = fingerprint(it)
         it["new"] = fp not in seen
@@ -478,6 +482,10 @@ def _json_ready(items):
     return out
 
 
+def utc_now():
+    return _dt.datetime.now(_dt.timezone.utc)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--tickers", nargs="*", help="default: watchlist + plan + portfolio")
@@ -497,6 +505,7 @@ def main(argv=None):
     ap.add_argument("--now", help="ISO time, for reproducible runs")
     ap.add_argument("--dry-run", action="store_true", help="do not update the state file")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--write", metavar="PATH", help="save timestamped news evidence")
     args = ap.parse_args(argv)
 
     if args.tickers:
@@ -509,7 +518,7 @@ def main(argv=None):
         print("news: no tickers. Pass --tickers, or run /trader-scanner first (it writes "
               "trader/watchlist.json).", file=sys.stderr)
         return 2
-    now = parse_time(args.now) if args.now else _dt.datetime.now(_dt.timezone.utc)
+    now = parse_time(args.now) if args.now else utc_now()
     state = load_json(args.state) or {}
     errors = []
     ua = sec_user_agent(args.user_agent, args.config)
@@ -523,16 +532,23 @@ def main(argv=None):
     items = collect(fetcher, watch, state, sec=sec, forms=forms, errors=errors)
     items = dedupe(tag(items, watch))
     shown = select(items, state, now, hours=args.hours, show_all=args.all)
-    moves = [] if args.no_moves else collect_moves(fetcher, watch, errors)
-    if args.json:
+    moves = [] if args.no_moves else collect_moves(fetcher, watch, errors, as_of=now)
+    if args.json or args.write:
         mv = [dict(m, time=m["time"].isoformat() if m.get("time") else None,
                    moving=abs(m["pct"]) >= args.move_pct) for m in moves]
-        print(json.dumps({"checked": now.isoformat(), "moves": mv, "items": _json_ready(shown),
-                          "notes": errors}, indent=2))
-    else:
+        evidence = json.dumps({"created_by": "trader-news", "checked": now.isoformat(),
+                               "symbols": sorted(watch), "offline": bool(args.offline), "pinned": bool(args.now),
+                               "moves": mv, "items": _json_ready(shown), "notes": errors}, indent=2)
+        if args.write:
+            path = Path(args.write)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(evidence + "\n", encoding="utf-8")
+        if args.json:
+            print(evidence)
+    if not args.json:
         sys.stdout.write(render(shown, errors, now, moves, args.move_pct))
     if not args.dry_run:
-        remember(items, state, now)
+        remember([item for item in items if item["time"] and item["time"] <= now], state, now)
         folder = os.path.dirname(args.state)
         if folder:
             os.makedirs(folder, exist_ok=True)

@@ -38,9 +38,9 @@ class Repo(unittest.TestCase):
                        if os.path.isfile(os.path.join(ROOT, d, "SKILL.md")))
         self.assertEqual(found, sorted(SKILLS))
 
-    def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
+    def test_upstream_root_files_are_preserved(self):
+        self.assertTrue({".claude-plugin", "LICENSE", "README.md", "tests", *SKILLS}
+                        <= set(os.listdir(ROOT)))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
@@ -68,25 +68,21 @@ class Repo(unittest.TestCase):
         self.assertEqual(market["name"], "day-trader-skill")
         self.assertEqual(market["plugins"][0]["name"], "day-trader-skill")
 
-    def test_readme_carries_the_reel_copy(self):
+    def test_readme_documents_codex_skills(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
-            readme = " ".join(fh.read().split())
-        self.assertTrue(readme.startswith("# The Day Trader skill"))
-        for line in (ABOUT,
-                     "https://github.com/Jakeschincariol/day-trader-skill install skill",
-                     "/plugin marketplace add Jakeschincariol/day-trader-skill",
-                     "/plugin install day-trader-skill@day-trader-skill",
-                     "## Fine print"):
-            self.assertIn(line, readme)
-        for s in SKILLS:
-            self.assertIn("/" + s, readme, s)
+            readme = fh.read()
+        self.assertIn("https://github.com/Jakeschincariol/day-trader-skill", readme)
+        self.assertIn(".agents/skills/", readme)
+        for skill in SKILLS + ["day-trader"]:
+            self.assertIn("$" + skill, readme)
 
     def test_no_em_dashes_and_no_personal_email(self):
         for path in every_text_file():
             with open(path, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
             rel = os.path.relpath(path, ROOT)
-            if not rel.startswith(os.path.join("tests", "fixtures")):  # fixtures are real data, kept as published
+            if rel != "AUDIT_REPORT.md" and not rel.startswith(os.path.join("tests", "fixtures")):
+                # Preserve archived evidence and original vendor fixtures verbatim.
                 self.assertNotIn("\u2014", text, rel)
             self.assertNotIn("jakeschincariol" + "@" + "gmail.com", text, rel)  # built, so this file passes too
 

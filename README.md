@@ -1,216 +1,272 @@
-# The Day Trader skill
+# The Day Trader skill for OpenAI Codex
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
-
-Free, MIT, no signup, no API key. The tools are plain Python that read free
-public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
-and the House Clerk.
-
-One scans thousands of charts for setups. Another tracks breaking news on
-every stock you watch. One watches a setup bar by bar and tells you the moment
-to get in, and another sets your stop and your target before you do. And the
-craziest one is the Time Machine: before you risk a dollar, it replays the
-rest of the session 10,000 times from the stock's own recent bars, plus every
-past day the same setup fired, and tells you the honest odds.
-
-And no trade goes through until you say yes. Nothing in this pack can place
-an order on its own. Paper trading is the default.
-
-> **Looking for the original Trader skill?** Copy an investor's 13F, the
-> stock screener, tax lots and rebalancing live in
-> [github.com/Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill).
-> This repo is its day-trading sequel: the Trader skill v2.
+US equity research, intraday replay, and explicitly approved Alpaca paper trading.
+Forked from [Jake Schincariol’s day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill).
+The original MIT license and attribution are in [LICENSE](LICENSE).
 
 ## Install
 
-Paste this into Claude:
+Clone the fork and open its root in Codex. Use Python 3.10+ with system IANA
+time zone data for the paper workflow. No pip dependencies are required.
+`pdftotext` is optional for extracting House disclosure PDFs. The original
+analysis tools and Claude package remain in the repository for upstream
+compatibility. Use the Codex skills in `.agents/skills/` for this workflow.
 
+In Codex, type `$day-trader` to coordinate the workflow, `$trader-scanner`
+to screen stocks, or `$trader-timemachine` to replay a plan. The project includes
+`$trader-news`, `$trader-entry`, `$trader-exit`, `$trader-risk`,
+`$trader-budget`, `$trader-broker`, `$trader-alerts`, `$trader-analyst`, and
+`$trader-pelosi`. Run commands below from the repository root.
+
+## Configure
+
+[paper_config.example.json](paper_config.example.json) defines two paper budget
+modes. Set `budget_mode` to select one.
+
+| Mode | Cash used for sizing | Maximum entry value | Maximum planned risk per trade | Daily planned loss limit |
+| --- | --- | --- | --- | --- |
+| `paper_balance` (trial default) | Available Alpaca paper cash | 5% of paper account equity | 0.5% of equity | 2% of equity |
+| `fixed_virtual` | Journal cash starting at USD 20 | USD 10 | USD 0.20 | USD 0.60 |
+
+In either mode, `max_trades` sets the maximum entries per New York session
+and defaults to 3. In paper-balance mode, set `max_position_pct`,
+`max_trade_risk_pct`, and `max_daily_loss_pct` to lower positive percentages
+as needed. The app uses current Alpaca equity to calculate the dollar limits
+and uses cash to fund the entry and estimated fees. It deducts the greater of
+the session's journaled planned risk and realized losses from the daily limit.
+Planned risk includes estimated fees and slippage. Each entry requires a fresh
+account snapshot at staging and approval. If the approved amount or planned
+risk changes, prepare a new ticket. Switching modes also requires a new entry
+ticket for any draft staged under the other mode.
+
+For overrides, copy it to `trader/paper-config.json` and use
+`python3 day_trader.py --config trader/paper-config.json COMMAND` consistently.
+Existing overrides inherit the paper-balance trial default unless they set
+`"budget_mode": "fixed_virtual"`. Keep the same `starting_cash` for an existing
+journal when switching modes. The journal retains the original starting
+capital, recorded trades, and session risk history across modes.
+Configuration cannot enable live trading, leverage, margin borrowing,
+short selling, or options.
+
+The upstream research tools accept a separate optional `trader/config.json`
+for research settings such as opening-range timing. Set an identifying
+`SEC_USER_AGENT` locally for SEC requests, or use the relevant command's
+`--user-agent` flag. Review each tool's `--help` for settings.
+
+Use an existing dedicated Alpaca **paper** workspace with no other writers.
+Set `ALPACA_PAPER_KEY_ID` and `ALPACA_PAPER_SECRET_KEY` in your local
+environment using your normal secret manager. Keep credentials out of chat,
+shell arguments, and tracked files. The client pins the paper trading host and
+IEX data host and rejects redirects. No subscription is needed for this
+configuration. See [Alpaca Paper Trading](https://docs.alpaca.markets/us/docs/paper-trading)
+and [Fractional Trading](https://docs.alpaca.markets/us/docs/fractional-trading).
+
+## Daily workflow
+
+1. Scan candidates and review catalysts and data gaps. Then check a completed
+   signal and write its matching exit plan.
+
+   ```sh
+   python3 trader-scanner/scan.py orb --symbols AAPL,MSFT
+   python3 trader-news/news.py --tickers AAPL --all --dry-run --write trader/news.json
+   python3 trader-entry/entry.py check AAPL --setup orb --write
+   python3 trader-exit/exit.py plan --from trader/entry.json --write
+   ```
+
+   Continue only when the entry check reports a trigger. Yahoo feeds can be
+   delayed. Use the analyst and disclosure skills for additional research.
+
+2. Save the Time Machine report and prepare its sized ticket.
+
+   ```sh
+   python3 day_trader.py replay --write trader/timemachine.json
+   python3 day_trader.py prepare-entry --reason "Reviewed ORB signal and catalyst"
+   ```
+
+   Paper staging requires the scanner, news, entry, exit-plan and Time Machine
+   files from the same New York session, in that order. The signal and workflow
+   artifacts must be within 30 minutes, and the replay and latest completed
+   historical-provider bar within 10 minutes. Use a completed 5-minute ORB, a
+   supported opening-range or explicit percentage stop, and an R target.
+   Pinned or offline Time Machine runs are for research. The ordinary
+   `replay --write` command registers the exact report in the SQLite journal.
+   The paper ticket binds all five files by hash and the tool checks them again
+   at approval. Regenerate the workflow if evidence expires or changes.
+   Entries use the selected budget mode and require at least USD 1 at the
+   entry limit and current IEX bid. A protected entry is a single whole-share
+   regular-hours GTC limit buy with an attached GTC stop-market sell. If the
+   budget cannot fund one share within its limits, the entry is blocked. The
+   stop activates only after full entry fill. Use one dedicated paper account
+   and one shared journal.
+
+3. Review the complete report and ticket. In your own terminal, run
+   `python3 day_trader.py approve ORDER_ID`. The CLI prints the full report
+   and exact order before accepting the `APPROVE ORDER_ID` phrase. This approval
+   includes the attached stop at the displayed trigger and quantity. Budget,
+   inventory, quote, artifact and session checks run again. Submission reserves
+   the original unique ID in SQLite. A second approval cannot resend it.
+
+4. Keep the standalone monitor running. When an exit requires review, run
+   `python3 day_trader.py prepare-exit --reason "Flat-by time reached"`, then
+   review and approve that exit separately. A protected close ticket requests
+   an exact market sell and cancellation of the identified stop. Use
+   `python3 day_trader.py reconcile ORDER_ID` to record broker results, or
+   `recover ORDER_ID` to check a failed or unclear submission.
+
+5. At session end, run `python3 day_trader.py report > trader/eod-report.json`.
+   The SQLite journal at `trader/paper.sqlite3` records approvals, broker
+   statuses, entry and exit prices and timestamps, quantities, reasons, stop
+   and target, the exact Time Machine report, estimated fees, slippage versus
+   the staged quote, P/L and virtual cash. The report includes the active budget
+   mode. Its cash and virtual equity fields track the journal's historical
+   starting cash and fills. In paper-balance mode, sizing uses the broker's own
+   cash and equity, which can differ from these journal fields. Use `report --mark` for unrealized
+   P/L if a fresh bid exists. Otherwise the report shows an unmarked position.
+   Preserve the database to retain order IDs and budget history. Save dated
+   end-of-day snapshots if comparing sessions.
+
+## Standalone position monitor
+
+Start one monitor from the repository root in a separate terminal or under a
+local process supervisor. Pass the same optional `--config` as the CLI.
+
+```sh
+python3 position_monitor.py --interval 15 --remind 300
+# Headless example, after the working directory and local environment are configured
+nohup python3 -u position_monitor.py >> trader/monitor.log 2>&1 &
 ```
-https://github.com/Jakeschincariol/day-trader-skill
 
-install skill
+For the headless example create `trader/` first if it does not exist. The
+monitor polls Alpaca Paper and IEX, tracks fills by original ID, and reports stop, target, flat-by, market closure, overnight holdings,
+pending orders, inventory mismatches, stale quotes, and connectivity issues.
+On an early close it uses the earlier of the plan deadline and five minutes
+before the broker clock's close. It keeps monitoring carried positions on
+later sessions. Alerts go to standard output and the latest state is written
+to `trader/monitor-status.json`. Use an external supervisor if you need restarts
+or notifications when the host or process stops. A stale heartbeat means the
+monitor may be down or its poll may be blocked. `--once` performs one poll.
+Stop with Ctrl-C or SIGTERM. A resumed process reports observed heartbeat
+gaps. Closing Codex does not stop a separately managed monitor, but loss of
+the host, process, connectivity, or data leaves coverage gaps.
+
+The monitor alerts on unverified protection and the emergency latch. A GTC
+entry can continue working past flat-by or into the next session. Use `kill`
+to cancel a working entry if the trading window has ended. A stop-market
+order can fill below its trigger, and equity stops operate in regular hours.
+
+## Emergency paper controls
+
+```sh
+python3 day_trader.py kill
+python3 day_trader.py kill-status
+python3 day_trader.py prepare-liquidation --reason "Emergency close"
+python3 day_trader.py approve ORDER_ID
+python3 day_trader.py kill-status
 ```
 
-Or as a plugin, in Claude Code:
+`kill` persists the entry block before contacting Alpaca and requests
+cancellation of working buys. Protective sells remain in place. After a
+disconnect or pending cancellation, rerun `kill`. `kill-status` reads broker
+orders and positions and reconciles the journal. Check its issues and
+`verified_flat` field. The halt survives process restart and has no CLI reset.
 
-```
-/plugin marketplace add Jakeschincariol/day-trader-skill
-/plugin install day-trader-skill@day-trader-skill
-```
+Liquidation requires a reconciled full long position, regular-session access
+and a separate exact approval. Reconcile the entry by its original ID first.
+If there is a working stop, the approval identifies it and authorizes its
+cancellation. The CLI checks cancellation, open orders and inventory before
+sending the market sell. Alpaca processes cancellation and sale separately.
+A delay, rejection or outage during that handoff can leave the position
+unprotected. Check `kill-status` and reconcile the original IDs after any
+failure before approving a replacement. Orders or positions outside the
+journal require review in the dedicated paper dashboard.
 
-Claude Code namespaces plugin skills, so installed as a plugin they show up as
-`/day-trader-skill:trader-scanner` and so on. Copy the folders instead if you want
-plain `/trader-scanner`:
+## Recover an order
 
-```bash
-git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
-```
+Run `python3 day_trader.py recover ORDER_ID` using the original client order
+ID. A visible broker order reconciles normally. A broker-confirmed
+`rejected` order is terminal. A failed transmission or lookup with no
+matching order is ambiguous and continues to block other orders.
 
-Project-local instead of global: copy the same folders into your repo's
-`.claude/skills/`. No Claude Code at all? Paste any single `SKILL.md` at the
-top of a chat and it runs as a mode. You lose the Python tools, but the method
-works.
+For legacy DAY orders, after the original session ends and the 15-minute grace period has elapsed,
+check all orders and fill activity in the dedicated paper dashboard. For a
+legacy reservation without a recorded session close, wait 24 hours from
+approval. If the original order is absent and no execution occurred, record
+the manual review in your own terminal:
 
-The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
-(news filings, the analyst) ask you to identify yourself: put your name and
-email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
-or in the `SEC_USER_AGENT` environment variable.
-
-## The eleven
-
-| command | job | what it does |
-| --- | --- | --- |
-| `/trader-scanner` | Chart Scanner | Scans thousands of charts for setups: opening-range breakouts, flags, oversold bounces. |
-| `/trader-news` | News Monitor | Tracks breaking news on every stock you watch and flags what moves it. |
-| `/trader-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
-| `/trader-exit` | Exit Planner | Sets your stop and your target before you enter, so you know when to get out. |
-| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
-| `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
-| `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
-| `/trader-broker` | Order Executor | Sends approved orders to your broker, paper trading by default, never without your yes. |
-| `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
-| `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
-| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
-
-## How to use it
-
-Everything lands in a `trader/` folder in your project, and each skill reads
-what the last one wrote:
-
-```
-scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
-alerts: stop, target, flat by the close                                       (while it is open)
-news / analyst / pelosi                                                        (on a schedule)
+```sh
+python3 day_trader.py recover ORDER_ID --verified-absent "Reviewed paper order and fill history for the original session"
 ```
 
-An example, the trade in the reel: Tesla, Monday October 19 2026, real data.
+Type the displayed `VERIFY ABSENT ORDER_ID` phrase. The tool checks the bound
+account, repeats the original-ID lookup, verifies no broker orders are working,
+and compares the full account inventory with the journal. These checks and the
+operator note are recorded in SQLite. This is operational verification based on
+the information visible to the operator and the API. It is not a broker
+certificate of nonexecution. If any source disagrees, leave the reservation
+open and investigate. GTC entry reservations cannot be retired on the basis
+of a session-close check. A new trade needs a new ticket and approval.
 
-1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
-   scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
-   the 10:10 candle closed at 364.18, 0.55 % over the top.
-2. **`/trader-news`**: the morning's TSLA headlines, in New York time
-   ("Tesla-SpaceX Merger Mania Strikes Wall Street Ahead of Earnings", 8:04,
-   tagged earnings and deal). Tesla reports this week: a day trade is out
-   before the close, so it is not exposed to the report.
-3. **`/trader-entry`** watched TSLA bar by bar. At 10:12 it said waiting (the
-   10:10 bar was still forming). At 10:15 it said triggered: the first
-   5-minute close above the range, 364.18.
-4. **`/trader-exit`** set the plan before the entry: stop at the range's
-   midpoint, 358.32, so 5.86 a share at risk; target one times that risk,
-   370.04; flat by 3:55 PM either way.
-5. **`/trader-timemachine`** replayed the rest of the day 10,000 times, each
-   5-minute candle drawn from TSLA's own candles at that time of day over the
-   previous 59 sessions (seed 19, so anyone can repeat it): target first
-   29.4 %, stop first 25.5 %, still open at the close 45.1 %. It also re-ran
-   the same rule on those 59 real sessions: it fired 33 times, 13 hit the
-   target, 15 the stop, 5 neither. Its verdict: close to a coin flip. That is
-   the point of looking before you risk a dollar.
-6. **`/trader-budget`** with a $5,000 account and a $50 max loss per trade:
-   50 / 5.86 = 8 shares ($2,913.44). If the stop fills at 358.32, the loss is
-   $46.88. It writes one bracket order: buy 8 TSLA, stop-loss 358.32,
-   take-profit 370.04.
-7. **`/trader-risk`** checks it against your limits: the max loss, the daily
-   loss limit, trades per day, reward to risk, the entry window, position
-   size and cash. PASS or BLOCK, with the reason.
-8. **`/trader-broker`** shows you the ticket in plain words. You type yes for
-   that exact order. Claude calls your brokerage connector (Alpaca's MCP
-   server, paper account by default), and Claude's own "Allow once / Deny"
-   card asks you one more time.
-9. **`/trader-alerts`** rings on the stop, the target and at 3:55 PM to
-   flatten whatever is still open.
+## Fractional residual exits
 
-## The tools
+Buy orders use the USD 1 floor. A sell uses a positive quantity with at most
+nine decimals and must match the entire available long position both in the
+journal and at Alpaca. A fractional close requires a currently fractionable
+asset. The ticket explicitly labels a sub-dollar full close. Alpaca’s Broker
+API FAQ describes a buy-only minimum, and the Trading API documents a
+full-position liquidation endpoint with fractional quantities. The Codex
+client uses an individually approved, quantity-based Trading API DAY limit
+sell for an unprotected routine close, or a DAY market sell for a protected
+handoff or emergency liquidation. Each sell has a unique client order ID. It does not call the liquidation endpoint,
+which does not document a caller-provided client order ID. Credentialed
+acceptance of a sub-dollar DAY limit close remains unverified. If the broker
+rejects a residual, reconcile the original order and review the broker’s
+paper liquidation options. Any outside fill must be accounted for before
+continuing with the local journal. [Alpaca Broker API FAQ](https://docs.alpaca.markets/us/docs/broker-api-faq) [Alpaca Trading API liquidation](https://docs.alpaca.markets/us/reference/deleteopenposition-1)
 
-All standard-library Python. The data tools read public endpoints and are
-polite about it.
+## Time Machine offline example
 
-```bash
-python3 trader-scanner/scan.py universe                                # ~5,900 US stocks, Nasdaq Trader
-python3 trader-scanner/scan.py daily                                   # pre-market setups, whole universe
-python3 trader-scanner/scan.py orb --at 10:15                          # opening-range breakouts so far
-python3 trader-news/news.py --tickers TSLA --hours 12                  # headlines, 8-Ks, today's move
-python3 trader-entry/entry.py check TSLA --setup orb                   # waiting / triggered / expired
-python3 trader-entry/entry.py watch TSLA --every 30                    # bar by bar until it triggers
-python3 trader-exit/exit.py plan --stop or-mid --target 1R --write     # -> trader/plan.json
-python3 trader-timemachine/timemachine.py run --write                  # 10,000 replays + the history
-python3 trader-budget/size.py --write                                  # -> trader/orders.json
-python3 trader-risk/check.py                                           # PASS / BLOCK per order
-python3 trader-broker/ticket.py show                                   # the tickets, READY or not
-python3 trader-alerts/alerts.py add --from-plan                        # stop, target, flat by close
-python3 trader-alerts/alerts.py check                                  # rings what hit, once
-python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
-python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
+```sh
+python3 day_trader.py replay \
+  --plan tests/fixtures/trader-budget/plan-tsla.json \
+  --offline tests/fixtures/trader-timemachine/TSLA-60d5m.json.gz \
+  --now 2026-10-19T10:45:00-04:00 --quantity 0.02
 ```
 
-```bash
+The report includes 10,000 seeded paths, target/stop/neither probabilities,
+expected P/L after modeled costs at the requested size, and counts of
+historical sessions and triggers. It trains only on complete regular sessions
+strictly prior to the plan date. Opening-range replay uses completed signal
+bars and next-bar-open entries in the Codex workflow. The upstream CLI
+retains its signal-close assumption for compatibility and supports fan charts.
+The result is repeatable for the same data, model, and seed. Monte Carlo
+resamples historical bars and models costs. The historical replay separately
+applies the supplied rule on recorded sessions and reports gross R. Set rules
+before evaluation for research. The retrospective sample and full-session
+filter can introduce selection bias. Provider snapshots can be revised, and
+next-bar-open execution does not model a paper limit order's fill or queue.
+News and price headlines with future or unverifiable timestamps are excluded
+from the requested as-of view. The vendor feed may still be incomplete.
+
+## Known limitations
+
+- Historical replay supports opening-range breakouts. Data can have gaps or
+  revisions. Independent bar resampling loses serial dependence, and OHLC bars
+  cannot resolve within-bar order. The model counts a double touch as a stop
+  and assumes modeled execution levels. Results are sensitive to costs and
+  sample selection and are not trade recommendations.
+- Alpaca IEX quotes cover IEX only. The tool rejects stale quotes and reports
+  modeled fees rather than broker fee statements. The aggregate order fill
+  timestamp may be approximate for orders ending with a partial fill.
+- Stop, target, and flat-by are monitored planning levels. Orders can stay open
+  until day expiry and can partially fill. The workflow does not submit
+  protective orders or automatically exit. Manage working orders in the
+  dedicated paper dashboard and reconcile their final status. A loss can
+  exceed the planned budget if an exit is late, unfilled, or gaps.
+- A funded paper test was outside this implementation run. The tests use
+  fixtures and broker doubles. The paper path is limited to US equities.
+
+## Tests
+
+```sh
 python3 -m unittest discover -s tests -v
 ```
-
-The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
-for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
-TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
-real XBRL facts. They reproduce every number in the example above.
-
-## Fine print
-
-**Not financial advice.** This is software that reads public data and does
-arithmetic. It does not know your situation and it cannot see the future.
-Most people who day trade lose money. You can lose money. Decide for
-yourself, and talk to a licensed professional if you need advice.
-
-**No trade goes through until you say yes.** Only `/trader-broker` can lead to
-an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. Set your brokerage tool to "Needs approval" in Claude
-(Customize, Connectors, tool permissions), never "Always allow", so Claude's
-own "Allow once / Deny" card is a second check. No options, margin, short
-selling or leverage unless you turn them on.
-
-**Paper first.** `"paper": true` is the default in `config.example.json`, and
-Alpaca's MCP server defaults to its paper account. Keys live in environment
-variables, never in the chat.
-
-**The Time Machine is a simulation, not a prediction.** It is built from the
-stock's own last 60 days of 5-minute bars. The future can do things those 60
-days never did: an earnings report, a halt, a headline. Treat its odds as a
-reality check, never as a promise.
-
-**A stop is a plan, not a guarantee.** In a fast market or across a gap, a
-stop order can fill well past its price. The max loss shown is the loss at
-the stop price.
-
-**The data is free and unofficial.** Yahoo Finance's chart endpoint is not an
-official API: it can lag, change or rate-limit you. The scanner and the entry
-timer read 1-minute or 5-minute bars, not every tick. Check anything that
-matters against your broker before you act on it.
-
-**Day-trading rules.** FINRA removed the $25,000 pattern-day-trader minimum
-on June 4, 2026 (Regulatory Notice 26-10), and brokers may phase the change
-in until October 20, 2027, so yours may still apply the old rule. If it does,
-set `"pdt_guard": true` and `/trader-risk` counts your day trades.
-
-**Congress's trades are public, not inside information.** Members must disclose
-trades over $1,000 within 45 days (the STOCK Act). The Pelosi skill reads those
-public filings the minute they post.
-
-**Taxes.** Day-trading gains are short-term gains, and frequent trading makes
-wash sales likely. Nothing here is tax advice.
-
-## Files
-
-```
-trader-scanner/     SKILL.md, scan.py
-trader-news/        SKILL.md, news.py
-trader-entry/       SKILL.md, entry.py
-trader-exit/        SKILL.md, exit.py
-trader-timemachine/ SKILL.md, timemachine.py
-trader-risk/        SKILL.md, check.py
-trader-budget/      SKILL.md, size.py, config.example.json, targets.example.json
-trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
-trader-alerts/      SKILL.md, alerts.py, alerts.example.json
-trader-analyst/     SKILL.md, facts.py, metrics.example.json
-trader-pelosi/      SKILL.md, ptr.py
-tests/              unittest suite + offline fixtures
-```
-
-MIT. Made by [Jake Schincariol](https://opusjake.ai).

@@ -1,0 +1,16 @@
+{
+  "paper": true,
+  "budget_mode": "paper_balance",
+  "max_position_pct": "5",
+  "max_trade_risk_pct": "0.5",
+  "max_daily_loss_pct": "2",
+  "starting_cash": "20.00",
+  "max_position": "10.00",
+  "max_trade_risk": "0.20",
+  "max_daily_loss": "0.60",
+  "max_trades": 3,
+  "quote_max_age_seconds": 30,
+  "approval_seconds": 120,
+  "estimated_fee_per_order": "0.00",
+  "estimated_round_trip_slippage_bps": "10"
+}

@@ -39,6 +39,7 @@ Exit codes: plan 0 = a plan, 1 = refused or an error. show 0 = a plan exists.
 """
 
 import argparse
+from hashlib import sha256
 import datetime
 import gzip
 import json
@@ -482,12 +483,14 @@ def atr_of(bars, n=ATR_BARS):
 
 # ---------------------------------------------------------------- plan
 
-def read_json(path, what):
+def read_json(path, what, include_digest=False):
     if not path or not os.path.exists(path):
         raise PlanError("no %s at %s" % (what, path))
     try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        with open(path, "rb") as fh:
+            payload = fh.read()
+        document = json.loads(payload)
+        return (document, sha256(payload).hexdigest()) if include_digest else document
     except ValueError as e:
         raise PlanError("%s is not valid JSON: %s" % (path, e))
 
@@ -540,7 +543,8 @@ def gather(a):
                 "or_high": a.or_high, "or_low": a.or_low, "or_minutes": a.or_minutes, "source": "flags"}
     else:
         path = a.from_path or "trader/entry.json"
-        doc = read_json(path, "entry (run /trader-entry first, or give --symbol and --entry)")
+        doc, entry_digest = read_json(path, "entry (run /trader-entry first, or give --symbol and --entry)",
+                                      include_digest=True)
         if str(doc.get("side") or "buy").lower() not in ("buy", "long"):
             raise PlanError("%s is a %s: v2 plans longs only" % (path, doc.get("side")))
         if doc.get("status") != "triggered" and a.entry is None:
@@ -554,7 +558,7 @@ def gather(a):
                 "interval": a.interval or doc.get("interval") or "5m",
                 "or_high": a.or_high if a.or_high is not None else orr.get("high"),
                 "or_low": a.or_low if a.or_low is not None else orr.get("low"),
-                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path}
+                "or_minutes": orr.get("minutes") or a.or_minutes, "source": path, "entry_sha256": entry_digest}
         if not info["symbol"] or info["entry"] is None:
             raise PlanError("%s has no symbol or price" % path)
     if info["interval"] not in INTERVALS:
@@ -621,6 +625,13 @@ def build_plan(a, now_utc):
     today = to_eastern(now_utc).date()
     if day != today:
         warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))
+    if not a.symbol and a.entry is None:
+        plan["entry_sha256"] = info["entry_sha256"]
+    plan["target_rule"] = target_rule
+    if a.now:
+        plan["pinned"] = True
+    if stop_rule == "pct":
+        plan["stop_pct"] = float(stop_param)
     return plan, warnings
 
 
@@ -643,8 +654,8 @@ def describe(plan):
     out.append("  Target        %s  %s" % (money(plan["target"]), plan["target_label"]))
     out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"]), pct))
     out.append("  Reward:risk   %s" % ratio(plan["reward_risk"]))
-    out.append("  Flat by       %s ET, win or lose: no overnight hold" % plan["flat_by"])
-    out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
+    out.append("  Flat by       %s ET (planned exit deadline)" % plan["flat_by"])
+    out.append("Review an exit if the stop is reached. This plan creates no broker order.")
     out.append(NOTE)
     return out
 

@@ -162,7 +162,7 @@ class Check(unittest.TestCase):
         self.assertEqual(len([l for l in out.splitlines() if l.startswith("  2026-10-19")]), 16)  # 18 in the feed, 2 after 10:15
         # the price line, from the chart fetched at 10:52
         code, out, err = run(["--tickers", "TSLA", "--hours", "6", "--no-sec", "--dry-run",
-                              "--now", "2026-10-19T10:52:00-04:00"] + self.base[:4])
+                              "--now", "2026-10-19T10:53:00-04:00"] + self.base[:4])
         self.assertRegex(out, r"TSLA\s+366\.4[78] \+3\.31% vs yesterday's close 354\.72 at 10:52 ET  MOVING")
 
     def test_moves(self):

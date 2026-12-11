@@ -18,11 +18,10 @@ argument-hint: "[ticker] [price]"
 
 # trader-alerts
 
-Price Alerts watches the numbers so the user does not have to stare at a
-chart. An alert is information, never an order: when a stop alert rings,
-nothing is sold by this skill. With a bracket order the stop-loss and the
-take-profit already sit at the broker and do the work; the alerts tell the
-user what happened and when it is time to be flat.
+Price Alerts checks market prices and the clock when invoked. A level alert
+means the quote crossed a threshold. It does not indicate a fill or that a
+protective order exists. The Codex paper workflow places only individually
+approved orders and has no automatic stop or take-profit execution.
 
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
@@ -105,15 +104,12 @@ holiday list is unknown.
 
 1. Right after trader-exit writes the plan, run `add --from-plan`. Confirm
    the three alerts back to the user: the stop, the target and the flat-by time.
-2. Run `check` while the trade is open: every few minutes from a Claude
-   scheduled task or `/loop`. Each run fetches only the tickers in today's
-   rules and rings each alert once. A check reads the latest delayed quote;
-   it is not a live feed, and a price can pass a level between two checks.
-3. Tell the user what rang in one line each. A stop or target alert means the
-   bracket order has probably filled: check `get_open_position` and record the
-   fill with trader-broker. "Flat by close" means close anything still open:
-   trader-broker `flatten`, then trader-risk, then the user's yes. Never act
-   for them.
+2. Run `check` for a one-shot check of these rules. Level alerts require an
+   eligible timestamped quote. A price can pass a level between checks.
+3. Ask the user to review open positions and working orders when an alert
+   fires. For Codex, use the independent `position_monitor.py` process and
+   stage a separate paper exit with `day_trader.py prepare-exit`. Execution
+   requires the user's approval of that exact exit ticket.
 
 ## Example: the reel
 

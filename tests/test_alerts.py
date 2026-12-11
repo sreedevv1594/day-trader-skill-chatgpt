@@ -212,6 +212,9 @@ class Rules(unittest.TestCase):
         self.q, _ = alerts.get_quotes(["AAPL", "BAC", "KO", "TSLA"], "yahoo", QDIR)
         self.open = alerts.market_status(ny("2026-10-13T10:00"))
         self.now = ny("2026-10-13T10:00")
+        for sym, quote in self.q.items():
+            if sym != "TSLA":
+                quote["time"] = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def at(self, text, rules, state=None, quotes=None):
         now = ny(text)
@@ -248,7 +251,7 @@ class Rules(unittest.TestCase):
         up = [{"id": "bac-up", "symbol": "BAC", "type": "pct_move", "pct": 1, "direction": "up"}]
         self.assertEqual(alerts.evaluate(up, self.q, self.open, {}, self.now)[0], [])
         tsla = [{"id": "tsla-3", "symbol": "TSLA", "type": "pct_move", "pct": 3}]
-        rings, _ = self.at("2026-10-19 10:52", tsla)
+        rings, _ = self.at("2026-10-19 10:53", tsla)
         self.assertIn("TSLA moved +3.31% to $366.48 (from $354.72)", rings[0]["message"])
 
     def test_opening_bell_once_per_trading_day(self):
@@ -266,17 +269,17 @@ class Rules(unittest.TestCase):
         self.assertEqual([(r["id"], r["type"]) for r in rules],
                          [("tsla-plan-stop", "stop"), ("tsla-plan-target", "target"), ("tsla-flat-by", "time")])
         self.assertEqual((rules[0]["price"], rules[1]["price"]), (358.32, 370.04))
-        self.assertEqual((rules[2]["at"], rules[2]["label"], rules[2]["before_close"]), ("15:55", "flat by close", True))
+        self.assertEqual((rules[2]["at"], rules[2]["label"], rules[2]["before_close"]), ("15:55", "flat by close", False))
         self.assertTrue(all(r["date"] == "2026-10-19" for r in rules))
-        rings, st = self.at("2026-10-19 10:52", rules)          # the real 10:52 quote, 366.475
+        rings, st = self.at("2026-10-19 10:53", rules)          # the real 10:52 quote, 366.475
         self.assertEqual(rings, [])
         q = json.loads(json.dumps(self.q))
-        q["TSLA"]["price"] = 358.10
+        q["TSLA"].update(price=358.10, time="2026-10-19T15:30:00Z")
         rings, st = self.at("2026-10-19 11:30", rules, st, q)
         self.assertEqual([r["id"] for r in rings], ["tsla-plan-stop"])
         self.assertIn("TSLA is $358.10: at or below your stop $358.32 (plan stop: opening-range midpoint)",
                       rings[0]["message"])
-        q["TSLA"]["price"] = 370.04
+        q["TSLA"].update(price=370.04, time="2026-10-19T16:00:00Z")
         self.assertEqual([r["id"] for r in self.at("2026-10-19 12:00", rules, st, q)[0]], ["tsla-plan-target"])
 
     def test_flat_by_close_rings_once_per_trading_day(self):
@@ -285,7 +288,7 @@ class Rules(unittest.TestCase):
         rings, st = self.at("2026-10-19 15:55", rules)
         self.assertEqual(len(rings), 1)
         self.assertIn("Flat by close: it is 15:55 New York (set for 15:55), the market closes at 16:00", rings[0]["message"])
-        self.assertIn("trader-broker flatten --symbol TSLA", rings[0]["message"])
+        self.assertIn("day_trader.py prepare-exit", rings[0]["message"])
         self.assertEqual(self.at("2026-10-19 15:59", rules, st)[0], [])
         rings, _ = self.at("2026-10-19 16:10", rules)
         self.assertIn("the market has closed", rings[0]["message"])
@@ -358,7 +361,7 @@ class Cli(unittest.TestCase):
         code, text, _ = self.check("2026-10-19 15:55")
         self.assertEqual(code, 0)
         self.assertIn("ALERT Flat by close", text)
-        self.assertIn("not an order", text)
+        self.assertIn("no broker protection or execution", text)
         self.assertEqual(self.check("2026-10-19 15:57")[0], 1)
         code, text, _ = self.check("2026-10-20 10:00")
         self.assertIn("ALERT Opening bell", text)

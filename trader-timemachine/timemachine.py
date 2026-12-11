@@ -419,6 +419,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         "p_neither": round(cnt["close"] / replays, 4), "p_green": round(green / replays, 4),
         "median_close": round(pct(srt, 0.5), 2), "p5_close": round(pct(srt, 0.05), 2),
         "p95_close": round(pct(srt, 0.95), 2), "avg_R": round(statistics.mean(Rs), 3),
+        "expected_gross_per_share": statistics.mean(Rs) * risk,
         "r_at_target": r_target, "band_paths": BAND_PATHS, "bands": bands, "sample_paths": paths,
         "hist": {"lo": round(lo_, 2), "hi": round(hi_, 2), "bins": bins},
     }
@@ -448,7 +449,7 @@ def rule_stop(rule, oh, ol, entry, long):
     return cents_away(entry * (1 - frac) if long else entry * (1 + frac), long)
 
 
-def history_replay(sessions, rule, last, side="buy"):
+def history_replay(sessions, rule, last, side="buy", next_open=False):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close beyond it (up to the --until bar), then stop first, then
     target, bar by bar, else the close at --until."""
@@ -457,10 +458,12 @@ def history_replay(sessions, rule, last, side="buy"):
     trades = []
     for d, D in sessions:
         oh, ol = opening_range(D, n)
-        kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
+        kk = next((i for i in range(n, last + 1 - int(next_open))
+                   if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
         if kk is None:
             continue
-        e = round(D[kk]["c"], 2)
+        first = kk + 1
+        e = round(D[first]["o"] if next_open else D[kk]["c"], 2)
         s = rule_stop(rule, oh, ol, e, long)
         risk = (e - s) if long else (s - e)
         if risk <= 0:
@@ -588,6 +591,8 @@ def normalize_plan(raw, src="flags"):
         "opening_range": dict(orng, minutes=or_min) if isinstance(orng, dict) else {"minutes": or_min},
         "stop_rule": str(raw.get("stop_rule") or "auto"), "interval": "5m",
         "flat_by": raw.get("flat_by"), "from": src,
+        "stop_pct": raw.get("stop_pct"), "target_rule": raw.get("target_rule"),
+        "specified_target_r": raw.get("target_r") if raw.get("target_rule") == "r" else None,
     }
 
 
@@ -676,7 +681,8 @@ def verdict_notes(mc):
     return notes
 
 
-def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo"):
+def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
+                 next_open=False):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
@@ -712,6 +718,12 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("the entry is not in the data: no complete %s bar (closing %s) on %s for %s (%s)"
                       % (clock24(OPEN_MIN + 5 * k), plan["entry_time"], plan["date"], sym, reason))
     eb = entry_day[k]
+    opening_bars = plan["opening_range"]["minutes"] // 5
+    confirmed_orb = (plan["setup"].lower() == "orb" and k >= opening_bars
+                     and all(i in entry_day for i in range(opening_bars)))
+    if confirmed_orb:
+        high, low = opening_range(entry_day, opening_bars)
+        confirmed_orb = eb["c"] > high if plan["side"] == "buy" else eb["c"] < low
     warn = []
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
         warn.append("the plan's entry %.2f is outside that bar's range %.2f to %.2f"
@@ -725,15 +737,27 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
               band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
-    rule = resolve_rule(plan, entry_day)
+    rule = resolve_rule(plan, {i: b for i, b in entry_day.items() if i <= k})
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
+    history_note = ("skipped: the history replay knows the opening-range breakout (orb) only, "
+                    "this plan's setup is %r" % plan["setup"])
+    if next_open and rule:
+        supported = plan["stop_rule"] in ("or_mid", "or_low", "or_high", "auto")
+        explicit_percent = plan["stop_rule"] == "pct" and plan.get("stop_pct") is not None
+        if plan.get("target_rule") not in (None, "r") or not (supported or explicit_percent):
+            rule = None
+            history_note = "skipped: historical replay needs a supported opening-range or explicit percentage stop and an R target"
+        elif explicit_percent:
+            rule["stop_pct"] = _num(plan["stop_pct"], "stop_pct")
+        if rule and plan.get("specified_target_r") is not None:
+            rule["target_r"] = _num(plan["specified_target_r"], "specified_target_r")
     if rule:
         plan_out["stop_rule"] = rule["stop_rule"]
-        history = history_replay(sessions, rule, last, plan["side"])
+        history = history_replay(sessions, rule, last, plan["side"], next_open=next_open)
+        history["entry_fill_model"] = "next_bar_open" if next_open else "signal_bar_close"
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
-                   "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
-                           "this plan's setup is %r" % plan["setup"]}
+                   "note": history_note}
     last_bar = bars[-1]
     return {
         "created_by": "trader-timemachine",
@@ -741,6 +765,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         "source": source,
         "data": {"symbol": msym or sym, "interval": "5m", "range": "60d",
                  "last_bar": "%s %s ET" % (last_bar["date"], last_bar["start"]),
+                 "confirmed_orb_close": confirmed_orb,
+                 "entry_in_bar_range": not warn,
                  "dropped": dropped, "short_sessions_left_out": short},
         "plan": plan_out,
         "mc": mc,

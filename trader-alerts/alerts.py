@@ -420,9 +420,21 @@ def _rang_today(stamp, today):
 def ring_time(rule, status):
     """The time a time rule rings today, moved 3 hours earlier on an early close if "before_close"."""
     at = _hhmm(rule.get("at"))
-    if rule.get("before_close") and status.get("early_close"):
+    if rule.get("before_close") and status.get("early_close") and at >= _hhmm(status["closes"]):
         at = (datetime.datetime.combine(datetime.date(2000, 1, 1), at) - datetime.timedelta(hours=3)).time()
     return at
+
+
+def usable_quote(quote, now_utc):
+    # Stooq CSV does not identify a timezone. Use timestamped Yahoo quotes for levels.
+    when = quote.get("time") or ""
+    if not (when.endswith("Z") or "+" in when[10:] or "-" in when[10:]):
+        return False
+    try:
+        age = (now_utc - parse_now(when)).total_seconds()
+    except AlertError:
+        return False
+    return 0 <= age <= 300
 
 
 def evaluate(rules, quotes, status, state, now_utc):
@@ -456,14 +468,15 @@ def evaluate(rules, quotes, status, state, now_utc):
                     ", the market has closed."
                 sym = str(r.get("symbol") or "").upper()
                 if sym:
-                    msg += (" If %s is still open, close it: trader-broker flatten --symbol %s builds the sell "
-                            "ticket, then trader-risk and your yes." % (sym, sym))
+                    msg += (" If %s is still open, review a closing ticket with day_trader.py prepare-exit." % sym)
                 rings.append({"id": rid, "symbol": sym, "message": msg})
                 rung[rid] = stamp
             continue
         sym = r["symbol"].upper()
         q = quotes.get(sym)
         if not q:
+            continue
+        if not usable_quote(q, now_utc):
             continue
         p = q["price"]
         if typ in ("above", "below"):
@@ -514,7 +527,7 @@ def rules_from_plan(plan, cfg_flat_by=None):
     if _hhmm(flat) is None:
         raise AlertError("the plan's flat_by %r is not a time like 15:55" % flat)
     out.append({"id": "%s-flat-by" % sym.lower(), "symbol": sym, "type": "time", "at": flat,
-                "label": "flat by close", "before_close": True})
+                "label": "flat by close", "before_close": not bool(plan.get("flat_by"))})
     if plan.get("date"):
         for r in out:
             r["date"] = str(plan["date"])
@@ -595,6 +608,9 @@ def cmd_check(a):
     watched = [r for r in rules if active(r, status["date"])]
     syms = _dedupe([str(r.get("symbol", "")).upper() for r in watched if r.get("type") not in NO_QUOTE])
     quotes, errors = (get_quotes(syms, a.source, a.offline) if syms else ({}, []))
+    for symbol, q in quotes.items():
+        if not usable_quote(q, now):
+            errors.append("%s price levels unavailable: stale, future, or unverified quote time" % symbol)
     state = _read(a.state, {})
     rings, state = evaluate(rules, quotes, status, state, now)
     if not a.no_write:
@@ -616,9 +632,8 @@ def cmd_check(a):
         for e in errors:
             print("error: " + e)
         if rings:
-            print("An alert is information, not an order. A bracket's stop-loss and take-profit already sit at "
-                  "the broker: check get_open_position and record any fill (ticket.py fill). To close a "
-                  "position yourself: ticket.py flatten, then trader-risk and your yes.")
+            print("Attention required. Alerts offer no broker protection or execution. "
+                  "Review a separate paper exit ticket if the position is still open.")
     return 0 if rings else 1
 
 
@@ -642,7 +657,7 @@ def cmd_add(a):
         for r in new:
             print("Added %s: %s" % (r["id"], json.dumps(r)))
         print("Run alerts.py check every few minutes while the trade is open (a scheduled task or /loop). "
-              "Free quotes are delayed; the broker's bracket orders are what actually stop you out.")
+              "Alerts require review and provide no broker protection or execution.")
         return 0
     if a.opening_bell:
         rule = {"id": a.id or "opening-bell", "type": "opening_bell"}

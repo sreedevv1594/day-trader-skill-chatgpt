@@ -505,7 +505,7 @@ class Cli(unittest.TestCase):
         want = {"created_by": "trader-entry", "symbol": "TSLA", "setup": "orb", "side": "buy", "date": "2026-10-19",
                 "status": "triggered", "time": "10:15 AM", "bar_start": "10:10", "bar_index": 8, "price": 364.18,
                 "level": 362.18, "interval": "5m", "opening_range": {"high": 362.18, "low": 354.47, "minutes": 15},
-                "source": "yahoo", "checked_at": "2026-10-19T14:15:00Z"}
+                "source": "offline", "checked_at": "2026-10-19T14:15:00Z"}
         for k, v in want.items():
             self.assertEqual(e[k], v, k)
 
